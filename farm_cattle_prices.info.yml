@@ -1,0 +1,12 @@
+name: 'Farm Cattle Prices'
+description: 'Tracks and charts USDA cattle market prices (feeder cattle, replacement heifers, cow-calf pairs) from local sell barns within a configurable radius of your zip code.'
+type: module
+package: 'farmOS'
+core_version_requirement: ^10
+version: '1.0.0'
+
+dependencies:
+  - drupal:system
+  - drupal:user
+  - drupal:menu_ui
+  - drupal:views

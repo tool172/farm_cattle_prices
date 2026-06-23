@@ -1,0 +1,120 @@
+{#
+  Template: farm-cattle-prices-dashboard.html.twig
+  Variables:
+    - zip: configured home zip code
+    - radius: search radius in miles
+    - weeks: history weeks
+    - chart_type: 'line' or 'bar'
+    - chart_data: JSON-encoded Chart.js data object
+    - summary: array of category summary rows
+    - barns: array of nearby sell barn objects
+    - last_refresh: human-readable last refresh time
+    - settings_url: URL to settings page
+#}
+
+<div class="farm-cattle-prices-dashboard">
+
+  {# ── Header ── #}
+  <div class="fcp-header">
+    <div class="fcp-header-left">
+      <h2>{{ 'Cattle Market Prices'|t }}</h2>
+      <p class="fcp-subtitle">
+        {{ 'Sell barns within @radius miles of @zip'|t({'@radius': radius, '@zip': zip}) }}
+        &nbsp;·&nbsp;
+        {{ 'Last @weeks weeks'|t({'@weeks': weeks}) }}
+      </p>
+    </div>
+    <div class="fcp-header-actions">
+      <span class="fcp-last-refresh">
+        {{ 'Updated: @date'|t({'@date': last_refresh}) }}
+      </span>
+      <button id="fcp-refresh-btn" class="button button--secondary" type="button">
+        {{ '↻ Refresh Data'|t }}
+      </button>
+      <a href="{{ settings_url }}" class="button button--small">{{ 'Settings'|t }}</a>
+    </div>
+  </div>
+
+  {# ── Summary Cards ── #}
+  {% if summary %}
+  <div class="fcp-summary-cards">
+    {% for cat, row in summary %}
+    <div class="fcp-card" style="border-left: 4px solid {{ row.color }}">
+      <div class="fcp-card-label">{{ row.label }}</div>
+      <div class="fcp-card-price">${{ row.latest }} <span class="fcp-units">{{ row.units }}</span></div>
+      {% if row.change is not null %}
+      <div class="fcp-card-change {% if row.change >= 0 %}fcp-up{% else %}fcp-down{% endif %}">
+        {{ row.change >= 0 ? '▲' : '▼' }}
+        ${{ row.change|abs|number_format(2) }}
+        ({{ row.change_pct }}%)
+        {{ 'vs prior week'|t }}
+      </div>
+      {% endif %}
+      <div class="fcp-card-week">{{ 'Week of'|t }} {{ row.week }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {# ── Chart ── #}
+  <div class="fcp-chart-container">
+    <canvas id="fcp-price-chart" aria-label="{{ 'Cattle price chart'|t }}" role="img"></canvas>
+  </div>
+
+  {# ── Sell Barns Table ── #}
+  {% if barns %}
+  <div class="fcp-barns-section">
+    <h3>{{ 'Included Sell Barns (@count)'|t({'@count': barns|length}) }}</h3>
+    <div class="fcp-barns-table-wrapper">
+      <table class="fcp-barns-table views-table">
+        <thead>
+          <tr>
+            <th>{{ 'Sell Barn'|t }}</th>
+            <th>{{ 'Location'|t }}</th>
+            <th>{{ 'Distance'|t }}</th>
+            <th>{{ 'USDA Report ID'|t }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for barn in barns %}
+          <tr>
+            <td>
+              <a href="https://mymarketnews.ams.usda.gov/viewReport/{{ barn.slug_id }}"
+                 target="_blank" rel="noopener">
+                {{ barn.name }}
+              </a>
+            </td>
+            <td>{{ barn.city }}, {{ barn.state }}</td>
+            <td>{{ barn.distance_miles|round(1) }} mi</td>
+            <td><code>{{ barn.slug_id }}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <div class="fcp-no-barns messages messages--warning">
+    <p>
+      {{ 'No sell barns found within @radius miles of zip code @zip.'|t({'@radius': radius, '@zip': zip}) }}
+      <a href="{{ settings_url }}">{{ 'Adjust your settings'|t }}</a>
+      {{ 'or click Refresh Data to search for barns.'|t }}
+    </p>
+  </div>
+  {% endif %}
+
+  {# ── Data Table: Weekly Averages ── #}
+  <div class="fcp-data-section">
+    <h3>{{ 'Weekly Average Prices ($/cwt or $/head)'|t }}</h3>
+    <p class="fcp-data-note">
+      {{ 'Weighted averages across all included sell barns. Replacement heifers and cow-calf pairs shown per head/pair.'|t }}
+    </p>
+    <div id="fcp-data-table-placeholder" class="fcp-data-table-wrapper">
+      {# Populated by JS from drupalSettings chart data #}
+    </div>
+  </div>
+
+  {# ── Refresh Status (AJAX target) ── #}
+  <div id="fcp-refresh-status" class="fcp-refresh-status" style="display:none;"></div>
+
+</div>

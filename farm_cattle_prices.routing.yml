@@ -1,0 +1,24 @@
+farm_cattle_prices.dashboard:
+  path: '/farm/cattle-prices'
+  defaults:
+    _controller: '\Drupal\farm_cattle_prices\Controller\CattlePricesController::dashboard'
+    _title: 'Cattle Market Prices'
+  requirements:
+    _permission: 'access farm cattle prices'
+
+farm_cattle_prices.settings:
+  path: '/farm/cattle-prices/settings'
+  defaults:
+    _form: '\Drupal\farm_cattle_prices\Form\CattlePricesSettingsForm'
+    _title: 'Cattle Prices Settings'
+  requirements:
+    _permission: 'administer farm cattle prices'
+
+farm_cattle_prices.refresh:
+  path: '/farm/cattle-prices/refresh'
+  defaults:
+    _controller: '\Drupal\farm_cattle_prices\Controller\CattlePricesController::refreshData'
+    _title: 'Refresh Cattle Price Data'
+  requirements:
+    _permission: 'administer farm cattle prices'
+  methods: [POST]

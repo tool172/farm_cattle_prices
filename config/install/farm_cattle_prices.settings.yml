@@ -1,0 +1,13 @@
+zip_code: ''
+radius_miles: 50
+mars_api_key: ''
+refresh_interval: 604800
+last_refresh: 0
+weeks_history: 52
+show_categories:
+  feeder_steer: true
+  feeder_heifer: true
+  replacement_heifer: true
+  cow_calf_pair: true
+  slaughter_cow: true
+chart_type: line

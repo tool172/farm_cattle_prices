@@ -1,0 +1,181 @@
+<?php
+
+/**
+ * @file
+ * Install, update, and uninstall functions for the farm_cattle_prices module.
+ */
+
+/**
+ * Implements hook_schema().
+ *
+ * Creates tables to store USDA cattle price data locally so the dashboard
+ * loads quickly without hitting the API on every page view.
+ */
+function farm_cattle_prices_schema() {
+  $schema = [];
+
+  // Table to store known sell barns discovered from the MARS API.
+  $schema['farm_cattle_prices_barns'] = [
+    'description' => 'Stores USDA-reported sell barn metadata.',
+    'fields' => [
+      'slug_id' => [
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'description' => 'USDA MARS API slug/report ID.',
+      ],
+      'name' => [
+        'type' => 'varchar',
+        'length' => 255,
+        'not null' => TRUE,
+        'description' => 'Name of the sell barn / auction house.',
+      ],
+      'city' => [
+        'type' => 'varchar',
+        'length' => 128,
+        'not null' => FALSE,
+        'description' => 'City where the sell barn is located.',
+      ],
+      'state' => [
+        'type' => 'varchar',
+        'length' => 2,
+        'not null' => FALSE,
+        'description' => 'State abbreviation.',
+      ],
+      'latitude' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Geocoded latitude of the sell barn.',
+      ],
+      'longitude' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Geocoded longitude of the sell barn.',
+      ],
+      'market_type' => [
+        'type' => 'varchar',
+        'length' => 64,
+        'not null' => FALSE,
+        'description' => 'Market type (e.g., Auction Livestock).',
+      ],
+      'distance_miles' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Calculated distance from configured home zip code (miles).',
+      ],
+      'last_updated' => [
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+        'description' => 'Unix timestamp of last metadata refresh.',
+      ],
+    ],
+    'primary key' => ['slug_id'],
+    'indexes' => [
+      'state' => ['state'],
+      'distance' => ['distance_miles'],
+    ],
+  ];
+
+  // Table to store the actual price records pulled from USDA.
+  $schema['farm_cattle_prices_records'] = [
+    'description' => 'Stores weekly cattle price data from USDA MARS API.',
+    'fields' => [
+      'id' => [
+        'type' => 'serial',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ],
+      'slug_id' => [
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'description' => 'USDA MARS report slug ID (foreign key to barns table).',
+      ],
+      'report_date' => [
+        'type' => 'int',
+        'not null' => TRUE,
+        'description' => 'Unix timestamp of the report/sale date.',
+      ],
+      'category' => [
+        'type' => 'varchar',
+        'length' => 64,
+        'not null' => TRUE,
+        'description' => 'Price category: feeder_steer, feeder_heifer, replacement_heifer, cow_calf_pair, slaughter_cow.',
+      ],
+      'weight_low' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Low end of the weight range (lbs).',
+      ],
+      'weight_high' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'High end of the weight range (lbs).',
+      ],
+      'head_count' => [
+        'type' => 'int',
+        'not null' => FALSE,
+        'description' => 'Number of head sold in this lot.',
+      ],
+      'price_low' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Low price per hundredweight ($/cwt).',
+      ],
+      'price_high' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'High price per hundredweight ($/cwt).',
+      ],
+      'price_avg' => [
+        'type' => 'float',
+        'not null' => FALSE,
+        'description' => 'Average/weighted average price per hundredweight ($/cwt).',
+      ],
+      'frame' => [
+        'type' => 'varchar',
+        'length' => 32,
+        'not null' => FALSE,
+        'description' => 'Frame size / grade descriptor.',
+      ],
+      'muscle' => [
+        'type' => 'varchar',
+        'length' => 32,
+        'not null' => FALSE,
+        'description' => 'Muscle score descriptor.',
+      ],
+      'fetched_at' => [
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+        'description' => 'Unix timestamp when this record was fetched from the API.',
+      ],
+    ],
+    'primary key' => ['id'],
+    'indexes' => [
+      'slug_date' => ['slug_id', 'report_date'],
+      'category_date' => ['category', 'report_date'],
+      'report_date' => ['report_date'],
+    ],
+  ];
+
+  return $schema;
+}
+
+/**
+ * Implements hook_install().
+ */
+function farm_cattle_prices_install() {
+  \Drupal::messenger()->addStatus(t('Farm Cattle Prices module installed. Visit <a href=":url">Cattle Prices Settings</a> to configure your zip code and USDA API key.', [
+    ':url' => \Drupal\Core\Url::fromRoute('farm_cattle_prices.settings')->toString(),
+  ]));
+}
+
+/**
+ * Implements hook_uninstall().
+ */
+function farm_cattle_prices_uninstall() {
+  // Clean up config on uninstall.
+  \Drupal::configFactory()->getEditable('farm_cattle_prices.settings')->delete();
+}

@@ -1,0 +1,15 @@
+farm_cattle_prices.dashboard:
+  title: 'Cattle Prices'
+  description: 'View USDA cattle market prices from local sell barns'
+  route_name: farm_cattle_prices.dashboard
+  menu_name: admin
+  parent: farm.base
+  weight: 80
+
+farm_cattle_prices.settings:
+  title: 'Cattle Prices Settings'
+  description: 'Configure zip code, search radius, and API key for cattle price data'
+  route_name: farm_cattle_prices.settings
+  menu_name: admin
+  parent: system.admin_config_farm
+  weight: 10

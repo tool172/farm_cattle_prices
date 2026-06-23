@@ -1,0 +1,84 @@
+<?php
+
+/**
+ * @file
+ * Farm Cattle Prices module hooks and functions.
+ */
+
+use Drupal\Core\Routing\RouteMatchInterface;
+
+/**
+ * Implements hook_help().
+ */
+function farm_cattle_prices_help($route_name, RouteMatchInterface $route_match) {
+  if ($route_name === 'help.page.farm_cattle_prices') {
+    return '<p>' . t(
+      'The Farm Cattle Prices module pulls weekly cattle auction data from the '
+      . 'USDA MARS (MyMarketNews) API and displays price charts and tables for '
+      . 'sell barns within a configurable radius of your zip code. Data includes '
+      . 'feeder steers, feeder heifers, replacement heifers, cow-calf pairs, and '
+      . 'slaughter cows. <a href=":settings">Configure the module here</a>.',
+      [':settings' => \Drupal\Core\Url::fromRoute('farm_cattle_prices.settings')->toString()]
+    ) . '</p>';
+  }
+}
+
+/**
+ * Implements hook_theme().
+ */
+function farm_cattle_prices_theme() {
+  return [
+    'farm_cattle_prices_dashboard' => [
+      'variables' => [
+        'zip'          => NULL,
+        'radius'       => NULL,
+        'weeks'        => NULL,
+        'chart_type'   => NULL,
+        'chart_data'   => NULL,
+        'summary'      => [],
+        'barns'        => [],
+        'last_refresh' => NULL,
+        'settings_url' => NULL,
+      ],
+      'template' => 'farm-cattle-prices-dashboard',
+    ],
+    'farm_cattle_prices_setup' => [
+      'variables' => [
+        'settings_url' => NULL,
+      ],
+      'template' => 'farm-cattle-prices-setup',
+    ],
+  ];
+}
+
+/**
+ * Implements hook_cron().
+ *
+ * Automatically refreshes cattle price data based on the configured interval.
+ */
+function farm_cattle_prices_cron() {
+  $config = \Drupal::config('farm_cattle_prices.settings');
+  $last = (int) $config->get('last_refresh');
+  $interval = (int) ($config->get('refresh_interval') ?? 604800);
+
+  if ((time() - $last) < $interval) {
+    return;
+  }
+
+  $zip = $config->get('zip_code');
+  if (empty($zip)) {
+    return;
+  }
+
+  /** @var \Drupal\farm_cattle_prices\Service\UsdaMarsApiService $api */
+  $api = \Drupal::service('farm_cattle_prices.usda_api');
+  $weeks = (int) ($config->get('weeks_history') ?? 52);
+
+  $api->discoverNearbyBarns();
+  $count = $api->fetchPriceData($weeks);
+
+  \Drupal::logger('farm_cattle_prices')->info(
+    'Cron refresh: imported @count price records.',
+    ['@count' => $count]
+  );
+}

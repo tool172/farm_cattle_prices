@@ -1,0 +1,23 @@
+{#
+  Template: farm-cattle-prices-setup.html.twig
+  Shown when the module has not been configured yet.
+#}
+<div class="farm-cattle-prices-setup">
+  <div class="fcp-setup-icon">🐄</div>
+  <h2>{{ 'Cattle Prices Not Yet Configured'|t }}</h2>
+  <p>
+    {{ 'To start tracking local cattle market prices, you need to:'|t }}
+  </p>
+  <ol>
+    <li>{{ 'Enter your farm\'s zip code'|t }}</li>
+    <li>{{ 'Set a search radius (default 50 miles)'|t }}</li>
+    <li>{{ 'Optionally add a free USDA MARS API key for higher rate limits'|t }}</li>
+    <li>{{ 'Click "Discover Barns & Refresh Data Now"'|t }}</li>
+  </ol>
+  <a href="{{ settings_url }}" class="button button--primary">
+    {{ 'Configure Cattle Prices'|t }}
+  </a>
+  <p class="fcp-setup-note">
+    {{ 'Data comes from the USDA Agricultural Marketing Service MyMarketNews (MARS) API — free, public data updated weekly.'|t }}
+  </p>
+</div>

@@ -1,0 +1,16 @@
+dashboard:
+  version: '1.0.0'
+  css:
+    theme:
+      css/cattle-prices.css: {}
+  js:
+    # Chart.js from CDN
+    https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js:
+      type: external
+      minified: true
+    js/cattle-prices.js: {}
+  dependencies:
+    - core/drupal
+    - core/drupalSettings
+    - core/jquery
+    - core/once
