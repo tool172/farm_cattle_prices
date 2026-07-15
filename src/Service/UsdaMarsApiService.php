@@ -471,6 +471,46 @@ class UsdaMarsApiService {
   }
 
   /**
+   * Removes cached barns (and their price records) outside the current radius.
+   *
+   * Distances are recomputed against the current home first, so pruning always
+   * reflects the current zip — not a distance measured from a previous location.
+   *
+   * @return array
+   *   ['barns' => int, 'records' => int] rows removed.
+   */
+  public function pruneOutsideRadius(): array {
+    $home = $this->geocodeHome();
+    if ($home) {
+      $this->recomputeBarnDistances($home['lat'], $home['lng']);
+    }
+    $radius = (float) ($this->getSettings()->get('radius_miles') ?? 50);
+
+    $slugs = $this->database->select('farm_cattle_prices_barns', 'b')
+      ->fields('b', ['slug_id'])
+      ->condition('distance_miles', $radius, '>')
+      ->execute()
+      ->fetchCol();
+    if (empty($slugs)) {
+      return ['barns' => 0, 'records' => 0];
+    }
+
+    $records = $this->database->delete('farm_cattle_prices_records')
+      ->condition('slug_id', $slugs, 'IN')
+      ->execute();
+    $barns = $this->database->delete('farm_cattle_prices_barns')
+      ->condition('slug_id', $slugs, 'IN')
+      ->execute();
+
+    $this->logger()->info('Pruned @b barns and @r price records outside @radius mi.', [
+      '@b' => $barns,
+      '@r' => $records,
+      '@radius' => $radius,
+    ]);
+    return ['barns' => (int) $barns, 'records' => (int) $records];
+  }
+
+  /**
    * Parses city and state from a USDA MARS report title.
    *
    * USDA uses several title formats. Examples:

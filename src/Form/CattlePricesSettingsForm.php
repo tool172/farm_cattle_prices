@@ -185,6 +185,17 @@ class CattlePricesSettingsForm extends ConfigFormBase {
       '#button_type' => 'secondary',
     ];
 
+    $form['refresh']['prune'] = [
+      '#type'        => 'submit',
+      '#value'       => $this->t('Remove cached data outside my radius'),
+      '#submit'      => ['::pruneCache'],
+      '#button_type' => 'secondary',
+      '#description'  => $this->t('Deletes barns (and their price history) farther than the radius above — handy after changing zip codes. They are re-fetched next time you discover.'),
+      '#attributes'  => [
+        'onclick' => 'return confirm(' . json_encode((string) $this->t('Remove all cached barns and price history outside your current radius?')) . ');',
+      ],
+    ];
+
     return parent::buildForm($form, $form_state);
   }
 
@@ -239,6 +250,25 @@ class CattlePricesSettingsForm extends ConfigFormBase {
       ],
       'finished' => '\Drupal\farm_cattle_prices\Batch\RefreshBatch::finished',
     ]);
+  }
+
+  /**
+   * Submit handler for "Remove cached data outside my radius".
+   */
+  public function pruneCache(array &$form, FormStateInterface $form_state) {
+    // Save settings first so pruning uses the current zip/radius.
+    $this->submitForm($form, $form_state);
+
+    $result = $this->usdaApi->pruneOutsideRadius();
+    if ($result['barns'] === 0) {
+      $this->messenger()->addStatus($this->t('Nothing to remove — all cached barns are within your radius.'));
+    }
+    else {
+      $this->messenger()->addStatus($this->t(
+        'Removed @b barns and @r price records outside your @radius-mile radius.',
+        ['@b' => $result['barns'], '@r' => $result['records'], '@radius' => $this->config('farm_cattle_prices.settings')->get('radius_miles')]
+      ));
+    }
   }
 
 }
