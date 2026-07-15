@@ -1,0 +1,9 @@
+services:
+  farm_cattle_prices.usda_api:
+    class: Drupal\farm_cattle_prices\Service\UsdaMarsApiService
+    arguments:
+      - '@http_client'
+      - '@config.factory'
+      - '@logger.factory'
+      - '@database'
+      - '@cache.default'

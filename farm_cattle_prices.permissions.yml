@@ -1,0 +1,9 @@
+access farm cattle prices:
+  title: 'View cattle market prices dashboard'
+  description: 'Allows users to view the USDA cattle price charts and data tables.'
+  restrict access: false
+
+administer farm cattle prices:
+  title: 'Administer cattle prices settings'
+  description: 'Allows users to configure zip code, radius, API key, and refresh data.'
+  restrict access: true
