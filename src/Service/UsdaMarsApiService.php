@@ -103,6 +103,13 @@ class UsdaMarsApiService {
   protected $cache;
 
   /**
+   * HTTP status code of the most recent marsGet() failure, or NULL.
+   *
+   * @var int|null
+   */
+  protected $lastHttpStatus = NULL;
+
+  /**
    * Constructs the UsdaMarsApiService.
    */
   public function __construct(
@@ -145,6 +152,7 @@ class UsdaMarsApiService {
    *   Decoded JSON response or NULL on failure.
    */
   public function marsGet(string $endpoint, array $query = []): ?array {
+    $this->lastHttpStatus = NULL;
     $api_key = $this->getSettings()->get('mars_api_key');
     $url = self::MARS_BASE . $endpoint;
 
@@ -179,12 +187,25 @@ class UsdaMarsApiService {
       return $decoded;
     }
     catch (RequestException $e) {
-      $this->logger()->error('MARS API request failed for @url: @msg', [
-        '@url' => $url,
-        '@msg' => $e->getMessage(),
-      ]);
+      $this->lastHttpStatus = $e->getResponse() ? $e->getResponse()->getStatusCode() : NULL;
+      if ($this->lastHttpStatus === 401) {
+        $this->logger()->error('USDA MARS API rejected the key (401 "User is not found") for @url. Regenerate the key at mymarketnews.ams.usda.gov and re-enter it in settings.', ['@url' => $url]);
+      }
+      else {
+        $this->logger()->error('MARS API request failed for @url: @msg', [
+          '@url' => $url,
+          '@msg' => $e->getMessage(),
+        ]);
+      }
       return NULL;
     }
+  }
+
+  /**
+   * HTTP status of the most recent marsGet() failure (e.g. 401), or NULL.
+   */
+  public function getLastHttpStatus(): ?int {
+    return $this->lastHttpStatus;
   }
 
   /**
@@ -250,7 +271,7 @@ class UsdaMarsApiService {
    * refreshed here whenever the home location changes — independent of the API,
    * so a zip change updates distances even when discovery can't reach USDA.
    */
-  protected function recomputeBarnDistances(float $home_lat, float $home_lng): void {
+  public function recomputeBarnDistances(float $home_lat, float $home_lng): void {
     $barns = $this->database->select('farm_cattle_prices_barns', 'b')
       ->fields('b', ['slug_id', 'latitude', 'longitude'])
       ->isNotNull('latitude')
@@ -283,163 +304,170 @@ class UsdaMarsApiService {
    *   Number of barns discovered within radius.
    */
   public function discoverNearbyBarns(): int {
-    $settings = $this->getSettings();
-    $zip = $settings->get('zip_code');
-    $radius = (float) ($settings->get('radius_miles') ?? 50);
-
-    if (empty($zip)) {
-      $this->logger()->warning('Cannot discover barns: no zip code configured.');
+    $home = $this->geocodeHome();
+    if (!$home) {
       return 0;
     }
+    // Refresh known barns' distances against the current home first (works even
+    // if the API is unreachable).
+    $this->recomputeBarnDistances($home['lat'], $home['lng']);
 
+    $reports = $this->auctionReports();
+    if (empty($reports)) {
+      return 0;
+    }
+    $found = 0;
+    foreach ($reports as $report) {
+      if ($this->processReport($report, $home)) {
+        $found++;
+      }
+    }
+    $this->logger()->info('Barn discovery complete: @found within radius of @zip.', [
+      '@found' => $found,
+      '@zip' => $this->getSettings()->get('zip_code'),
+    ]);
+    return $found;
+  }
+
+  /**
+   * Geocodes the configured home zip code. Returns [lat,lng,city,state] or NULL.
+   */
+  public function geocodeHome(): ?array {
+    $zip = $this->getSettings()->get('zip_code');
+    if (empty($zip)) {
+      $this->logger()->warning('Cannot discover barns: no zip code configured.');
+      return NULL;
+    }
     $home = $this->geocodeZip($zip);
     if (!$home) {
       $this->logger()->error('Could not geocode home zip code: @zip', ['@zip' => $zip]);
-      return 0;
     }
+    return $home ?: NULL;
+  }
 
-    $home_state = $home['state'];
-
-    // Build list of states to search (home + neighbors). A state without an
-    // explicit neighbor list falls back to NULL = search every state, rather
-    // than silently narrowing to the home state alone (which would drop barns
-    // just across a state line). The distance/radius filter keeps results tight.
-    $search_states = self::STATE_NEIGHBORS[$home_state] ?? NULL;
-
-    $this->logger()->info('Discovering barns in states: @states', [
-      '@states' => $search_states ? implode(', ', $search_states) : 'ALL (home state unmapped)',
-    ]);
-
-    // Refresh the stored distance of every already-known barn against the
-    // current home location first — so changing the home zip updates distances
-    // even if the API call below is unavailable (e.g. an expired key).
-    $this->recomputeBarnDistances($home['lat'], $home['lng']);
-
-    // Fetch all report metadata from MARS API and filter for Auction Livestock.
-    // The /reports endpoint (no slug) returns a flat array of report metadata
-    // with slug_id, report_title, and market_types[]. The deprecated
-    // /marketTypes/{type} endpoint no longer exists (returns 404).
+  /**
+   * Fetches the MARS report metadata, filtered to Auction Livestock reports.
+   *
+   * @return array
+   *   A list of report metadata (slug_id, report_title, market_types). Empty on
+   *   API failure — check getLastHttpStatus() for the cause (e.g. 401).
+   */
+  public function auctionReports(): array {
     $data = $this->marsGet('/reports');
     if (empty($data)) {
-      $this->logger()->error('No data returned from MARS /reports metadata endpoint.');
-      return 0;
+      $this->logger()->error('No data returned from MARS /reports metadata endpoint (status @s).', [
+        '@s' => $this->lastHttpStatus ?? 'n/a',
+      ]);
+      return [];
     }
-
-    $this->logger()->info('MARS API returned @count total reports across all market types.', [
-      '@count' => count($data),
-    ]);
-
-    // Pre-load all barns already in DB so we can skip re-geocoding them.
-    // Coordinates don't change, so once stored they are permanent.
-    $known = $this->database->select('farm_cattle_prices_barns', 'b')
-      ->fields('b', ['slug_id', 'latitude', 'longitude', 'distance_miles'])
-      ->execute()
-      ->fetchAllAssoc('slug_id');
-
-    $found = 0;
-    $geocode_failures = 0;
-    $parse_failures = 0;
-
+    $out = [];
     foreach ($data as $report) {
       if (empty($report['slug_id']) || empty($report['report_title'])) {
         continue;
       }
-
-      // Skip reports that are not Auction Livestock.
       if (!in_array('Auction Livestock', $report['market_types'] ?? [], TRUE)) {
         continue;
       }
+      $out[] = $report;
+    }
+    return $out;
+  }
 
-      $slug = (int) $report['slug_id'];
-      $title = $report['report_title'];
+  /**
+   * Processes one auction report: stores/updates the barn, returns within-radius.
+   *
+   * Known barns just get their distance recomputed (no geocode); new barns are
+   * parsed, state-filtered, geocoded, and stored. This is the per-report unit
+   * the batch chunks over.
+   */
+  public function processReport(array $report, array $home): bool {
+    $radius = (float) ($this->getSettings()->get('radius_miles') ?? 50);
+    $slug = (int) $report['slug_id'];
+    $title = (string) $report['report_title'];
 
-      // If this barn is already in the DB with coordinates, skip geocoding — but
-      // RECOMPUTE its distance against the current home zip. Coordinates are
-      // permanent; distance is relative to home, so it must be refreshed
-      // whenever the home zip changes (otherwise a saved barn keeps a distance
-      // measured from a previous location).
-      if (!empty($known[$slug]->latitude)) {
-        $dist = $this->distanceMiles(
-          $home['lat'], $home['lng'],
-          (float) $known[$slug]->latitude, (float) $known[$slug]->longitude
-        );
-        $this->database->merge('farm_cattle_prices_barns')
-          ->key('slug_id', $slug)
-          ->fields(['distance_miles' => $dist, 'last_updated' => time()])
-          ->execute();
-        if ($dist <= $radius) {
-          $found++;
-        }
-        continue;
-      }
-
-      // New barn — parse city/state and geocode.
-      $parsed = $this->parseCityStateFromTitle($title);
-      if (!$parsed) {
-        $parse_failures++;
-        $this->logger()->debug('Could not parse city/state from: @title', ['@title' => $title]);
-        continue;
-      }
-
-      [$city, $state] = $parsed;
-
-      if ($search_states !== NULL && !in_array($state, $search_states, TRUE)) {
-        continue;
-      }
-
-      $barn_coords = $this->geocodeCityState($city, $state);
-      if (!$barn_coords) {
-        $geocode_failures++;
-        $this->logger()->debug('Geocode failed for @city, @state', [
-          '@city' => $city,
-          '@state' => $state,
-        ]);
-        continue;
-      }
-
-      $dist = $this->distanceMiles(
-        $home['lat'], $home['lng'],
-        $barn_coords['lat'], $barn_coords['lng']
-      );
-
+    // Known barn: recompute distance against the current home, no geocode.
+    $known = $this->database->select('farm_cattle_prices_barns', 'b')
+      ->fields('b', ['latitude', 'longitude'])
+      ->condition('slug_id', $slug)
+      ->execute()
+      ->fetchObject();
+    if ($known && $known->latitude !== NULL) {
+      $dist = $this->distanceMiles($home['lat'], $home['lng'], (float) $known->latitude, (float) $known->longitude);
       $this->database->merge('farm_cattle_prices_barns')
         ->key('slug_id', $slug)
-        ->fields([
-          'slug_id'        => $slug,
-          'name'           => substr($title, 0, 255),
-          'city'           => $city,
-          'state'          => $state,
-          'latitude'       => $barn_coords['lat'],
-          'longitude'      => $barn_coords['lng'],
-          'market_type'    => 'Auction Livestock',
-          'distance_miles' => $dist,
-          'last_updated'   => time(),
-        ])
+        ->fields(['distance_miles' => $dist, 'last_updated' => time()])
         ->execute();
-
-      if ($dist <= $radius) {
-        $found++;
-        $this->logger()->info('Found new nearby barn: @name (@city, @state) — @dist miles', [
-          '@name' => $title,
-          '@city' => $city,
-          '@state' => $state,
-          '@dist' => round($dist, 1),
-        ]);
-      }
+      return $dist <= $radius;
     }
 
-    $this->logger()->info(
-      'Barn discovery complete. @found within @radius mi of @zip. Parse failures: @pf. Geocode failures: @gf.',
-      [
-        '@found'  => $found,
-        '@radius' => $radius,
-        '@zip'    => $zip,
-        '@pf'     => $parse_failures,
-        '@gf'     => $geocode_failures,
-      ]
-    );
+    // New barn: parse, state-filter, geocode, store.
+    $parsed = $this->parseCityStateFromTitle($title);
+    if (!$parsed) {
+      return FALSE;
+    }
+    [$city, $state] = $parsed;
+    $search_states = self::STATE_NEIGHBORS[$home['state']] ?? NULL;
+    if ($search_states !== NULL && !in_array($state, $search_states, TRUE)) {
+      return FALSE;
+    }
+    $coords = $this->geocodeCityState($city, $state);
+    if (!$coords) {
+      return FALSE;
+    }
+    $dist = $this->distanceMiles($home['lat'], $home['lng'], $coords['lat'], $coords['lng']);
+    $this->database->merge('farm_cattle_prices_barns')
+      ->key('slug_id', $slug)
+      ->fields([
+        'slug_id'        => $slug,
+        'name'           => substr($title, 0, 255),
+        'city'           => $city,
+        'state'          => $state,
+        'latitude'       => $coords['lat'],
+        'longitude'      => $coords['lng'],
+        'market_type'    => 'Auction Livestock',
+        'distance_miles' => $dist,
+        'last_updated'   => time(),
+      ])
+      ->execute();
+    return $dist <= $radius;
+  }
 
-    return $found;
+  /**
+   * Barns currently within the configured radius (slug_id, name).
+   */
+  public function nearbyBarns(?float $radius = NULL): array {
+    $radius ??= (float) ($this->getSettings()->get('radius_miles') ?? 50);
+    return $this->database->select('farm_cattle_prices_barns', 'b')
+      ->fields('b', ['slug_id', 'name', 'city', 'state'])
+      ->condition('distance_miles', $radius, '<=')
+      ->orderBy('distance_miles')
+      ->execute()
+      ->fetchAll();
+  }
+
+  /**
+   * Fetches and stores price records for one barn. Returns records stored.
+   */
+  public function fetchBarnPrices(int $slug, int $weeks = 52): int {
+    $start_date = date('m/d/Y', strtotime("-{$weeks} weeks"));
+    $end_date = date('m/d/Y');
+    $data = $this->marsGet('/reports/' . $slug, [
+      'q'           => "report_begin_date={$start_date}:{$end_date}",
+      'allSections' => 'true',
+    ]);
+    if (empty($data)) {
+      return 0;
+    }
+    return $this->storePriceRecords($this->parseReportData($data, $slug));
+  }
+
+  /**
+   * Records the current time as the last successful refresh.
+   */
+  public function markRefreshed(): void {
+    $this->configFactory->getEditable('farm_cattle_prices.settings')
+      ->set('last_refresh', time())
+      ->save();
   }
 
   /**
@@ -588,45 +616,16 @@ class UsdaMarsApiService {
    *   Total number of price records stored.
    */
   public function fetchPriceData(int $weeks = 52): int {
-    $settings = $this->getSettings();
-    $radius = (float) ($settings->get('radius_miles') ?? 50);
-
-    // Get nearby barn slug IDs.
-    $barns = $this->database->select('farm_cattle_prices_barns', 'b')
-      ->fields('b', ['slug_id', 'name', 'city', 'state'])
-      ->condition('distance_miles', $radius, '<=')
-      ->execute()
-      ->fetchAll();
-
+    $barns = $this->nearbyBarns();
     if (empty($barns)) {
       $this->logger()->warning('No nearby barns found. Run discoverNearbyBarns() first.');
       return 0;
     }
-
-    $start_date = date('m/d/Y', strtotime("-{$weeks} weeks"));
-    $end_date = date('m/d/Y');
     $total_stored = 0;
-
     foreach ($barns as $barn) {
-      // Fetch all sections so we get feeder, replacement, and slaughter data.
-      $data = $this->marsGet('/reports/' . $barn->slug_id, [
-        'q'           => "report_begin_date={$start_date}:{$end_date}",
-        'allSections' => 'true',
-      ]);
-
-      if (empty($data)) {
-        continue;
-      }
-
-      $records = $this->parseReportData($data, $barn->slug_id);
-      $total_stored += $this->storePriceRecords($records);
+      $total_stored += $this->fetchBarnPrices((int) $barn->slug_id, $weeks);
     }
-
-    // Update last refresh timestamp.
-    $this->configFactory->getEditable('farm_cattle_prices.settings')
-      ->set('last_refresh', time())
-      ->save();
-
+    $this->markRefreshed();
     return $total_stored;
   }
 

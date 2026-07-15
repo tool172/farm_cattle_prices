@@ -219,17 +219,26 @@ class CattlePricesSettingsForm extends ConfigFormBase {
    * Submit handler for the "Refresh Now" button.
    */
   public function refreshNow(array &$form, FormStateInterface $form_state) {
-    // Save settings first so the service uses updated zip/radius.
+    // Save settings first so the batch uses the updated zip/radius/key.
     $this->submitForm($form, $form_state);
 
-    $barn_count = $this->usdaApi->discoverNearbyBarns();
-    $weeks = $this->config('farm_cattle_prices.settings')->get('weeks_history') ?? 52;
-    $record_count = $this->usdaApi->fetchPriceData((int) $weeks);
+    if (empty($this->config('farm_cattle_prices.settings')->get('mars_api_key'))) {
+      $this->messenger()->addError($this->t('Enter your USDA MARS API key first, then refresh.'));
+      return;
+    }
 
-    $this->messenger()->addStatus($this->t(
-      'Found @barns sell barns within range. Imported @records price records.',
-      ['@barns' => $barn_count, '@records' => $record_count]
-    ));
+    // Discovery geocodes each new market (~1.2s) and each barn is a separate
+    // API call, so run it as a batch with a live progress bar + status updates.
+    batch_set([
+      'title' => $this->t('Discovering barns & refreshing cattle prices'),
+      'init_message' => $this->t('Starting…'),
+      'progress_message' => $this->t('@current of @total steps'),
+      'operations' => [
+        ['\Drupal\farm_cattle_prices\Batch\RefreshBatch::discover', []],
+        ['\Drupal\farm_cattle_prices\Batch\RefreshBatch::fetchPrices', []],
+      ],
+      'finished' => '\Drupal\farm_cattle_prices\Batch\RefreshBatch::finished',
+    ]);
   }
 
 }
